@@ -15,20 +15,33 @@ function normalizeResponse(data) {
         !line.includes(".java:") &&
         !line.includes("org.apache") &&
         !line.includes("jakarta.") &&
-        !line.toLowerCase().includes("problem stacktrace") && 
+        !line.toLowerCase().includes("problem stacktrace") &&
         !line.trim().startsWith("at ")
       )
       .join("\n")
       .trim();
   };
 
-  // If backend sent: {analysis: "...", issues: [...]}
+  // If backend sent: {analysis: "...", issues: [...], aiReview: "..." }
   if (data.analysis && Array.isArray(data.issues)) {
     return {
       rawAnalysisText: stripStack(data.analysis),
       styleIssues: [],
       potentialBugs: data.issues.map(i => stripStack(i.detail || i)),
-      complexityScore: data.complexityScore ?? null
+      complexityScore: data.complexityScore ?? null,
+      // NEW: include AI review (sanitized)
+      aiReview: stripStack(data.aiReview ?? "")
+    };
+  }
+
+  // If backend returned the convenience fields we expect already
+  if (typeof data.rawAnalysisText === 'string' || Array.isArray(data.potentialBugs)) {
+    return {
+      rawAnalysisText: stripStack(data.rawAnalysisText ?? data.analysis ?? ""),
+      styleIssues: data.styleIssues ?? [],
+      potentialBugs: (data.potentialBugs ?? []).map(item => stripStack(item || "")),
+      complexityScore: data.complexityScore ?? null,
+      aiReview: stripStack(data.aiReview ?? "")
     };
   }
 
@@ -37,7 +50,8 @@ function normalizeResponse(data) {
     rawAnalysisText: stripStack(JSON.stringify(data)),
     styleIssues: [],
     potentialBugs: [],
-    complexityScore: null
+    complexityScore: null,
+    aiReview: stripStack(data.aiReview ?? "")
   };
 }
 
@@ -117,7 +131,6 @@ function App() {
           <div className="results-container">
             <h2>Analysis Results</h2>
 
-            {/* MOVED SUMMARY INSIDE THE RESULTS BOX */}
             <div className="results-box">
 
               {analysis.rawAnalysisText && (
@@ -143,6 +156,30 @@ function App() {
 
               <h3>Complexity Score:</h3>
               <p>{analysis.complexityScore ?? 'N/A'}</p>
+
+              {/* -------------------- AI REVIEW -------------------- */}
+              <div style={{ marginTop: 20 }}>
+                <h3>AI Review:</h3>
+                <div
+                  style={{
+                    backgroundColor: "#222",
+                    padding: "12px",
+                    borderRadius: "8px",
+                    whiteSpace: "pre-wrap",
+                    color: "#eaeaea",
+                    marginTop: "8px",
+                    border: "1px solid #444",
+                    minHeight: "40px"
+                  }}
+                >
+                  {analysis.aiReview && analysis.aiReview.trim() !== ""
+                    ? analysis.aiReview
+                    : (analysisRaw && analysisRaw.aiReview
+                        ? analysisRaw.aiReview
+                        : "AI review not available.")
+                  }
+                </div>
+              </div>
 
             </div>
           </div>

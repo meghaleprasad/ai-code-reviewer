@@ -6,6 +6,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.http.ResponseEntity;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import com.github.javaparser.JavaParser;
 import com.github.javaparser.ParserConfiguration;
@@ -29,15 +30,15 @@ import java.util.concurrent.TimeUnit;
 /**
  * CodeAnalysisController
  *
- * Exposes POST /api/analyze (CORS enabled for localhost:3000).
- * Writes submitted Java code to a temp file, tries to compile it with javac,
- * parses with JavaParser and returns a JSON map containing `analysis` string,
- * `issues` (detailed objects) and also convenience arrays: styleIssues, potentialBugs, complexityScore.
+ * Keeps your static analyzer logic intact and adds an AI review string.
  */
 @RestController
 @CrossOrigin(origins = "http://localhost:3000")
 @RequestMapping("/api")
 public class CodeAnalysisController {
+
+    @Autowired
+    private AiCodeReviewService aiService; // injected service (OkHttp + Groq)
 
     @PostMapping("/analyze")
     public ResponseEntity<Map<String, Object>> analyze(@RequestBody CodeSubmission submission) {
@@ -51,6 +52,7 @@ public class CodeAnalysisController {
             response.put("styleIssues", Collections.emptyList());
             response.put("potentialBugs", Collections.emptyList());
             response.put("complexityScore", null);
+            response.put("aiReview", "No code submitted, so no AI review.");
             return ResponseEntity.ok(response);
         }
 
@@ -171,7 +173,6 @@ public class CodeAnalysisController {
                 }
             }
 
-            // Build convenience arrays
             List<String> styleIssues = new ArrayList<>();
             List<String> potentialBugs = new ArrayList<>();
             for (Map<String, String> i : issues) {
@@ -182,14 +183,23 @@ public class CodeAnalysisController {
                 else potentialBugs.add(detail);
             }
 
-            // a simple "complexity score" metric: combine largest method length and nesting depth
             int complexityScore = Math.max(maxMethodLength / 10, maxNestingDepth);
+
+            // NEW AI REVIEW SECTION (calls AiCodeReviewService)
+            String aiReview;
+            try {
+                aiReview = aiService.generateAiReview(code);
+            } catch (Exception e) {
+                aiReview = "AI review failed: " + e.getMessage();
+            }
 
             response.put("analysis", summary.toString());
             response.put("issues", issues);
             response.put("styleIssues", styleIssues);
             response.put("potentialBugs", potentialBugs);
             response.put("complexityScore", complexityScore);
+            response.put("aiReview", aiReview);
+
             return ResponseEntity.ok(response);
 
         } catch (Exception ex) {
@@ -199,6 +209,7 @@ public class CodeAnalysisController {
             response.put("styleIssues", Collections.emptyList());
             response.put("potentialBugs", Collections.emptyList());
             response.put("complexityScore", null);
+            response.put("aiReview", "AI review unavailable due to backend error.");
             return ResponseEntity.status(500).body(response);
         } finally {
             // cleanup
@@ -209,6 +220,8 @@ public class CodeAnalysisController {
             }
         }
     }
+
+    // ---------------- Helper methods - MUST remain inside this class ----------------
 
     // detect primary java filename using first class name; fallback Main.java
     private static String detectPrimaryJavaFilename(String code) {
@@ -280,4 +293,5 @@ public class CodeAnalysisController {
                 || node instanceof SynchronizedStmt
                 || node instanceof CatchClause;
     }
-}
+
+} // end class
