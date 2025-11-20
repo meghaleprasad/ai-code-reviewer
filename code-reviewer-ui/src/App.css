@@ -86,7 +86,7 @@ body {
 
 .error-message {
   color: #ff6b6b;
-  margin-top: 20px;
+  margin-top: 40px;
 }
 
 /* Footer Styles */
@@ -95,4 +95,129 @@ body {
   padding: 15px;
   border-top: 1px solid #333;
   margin-top: auto;
+}
+
+/* =========================
+   AI Review / Results Extras
+   ========================= */
+
+.ai-card {
+  background: linear-gradient(180deg, rgba(35,35,35,0.95), rgba(28,28,28,0.95));
+  border: 1px solid rgba(80,80,80,0.35);
+  border-radius: 12px;
+  box-shadow: 0 6px 18px rgba(0,0,0,0.55);
+  margin-top: 12px;
+  overflow: hidden;
+}
+
+.ai-card-body {
+  padding: 18px;
+  color: #e8e8e8;
+  line-height: 1.55;
+  font-size: 15px;
+}
+
+/* Headings inside result box */
+.results-box h3,
+.ai-card-body strong {
+  color: #f1f1f1;
+  display: block;
+  margin-bottom: 8px;
+  font-size: 18px;
+}
+
+/* Small subtitle style */
+.ai-subtle {
+  color: #bfc4c8;
+  font-size: 13px;
+}
+
+/* Lists — more breathing room */
+.results-box ul,
+.ai-card-body ul {
+  padding-left: 18px;
+  margin: 8px 0 12px 0;
+}
+
+.results-box li,
+.ai-card-body li {
+  margin-bottom: 8px;
+  color: #e6e6e6;
+}
+
+/* Human review (paragraph block) */
+.ai-card-body .human-review {
+  background: rgba(255,255,255,0.02);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-top: 6px;
+  white-space: pre-wrap;
+  color: #f4f4f4;
+  font-size: 15px;
+}
+
+/* Raw AI output preview (if JSON not returned) */
+.results-box pre,
+.ai-card-body pre {
+  background: rgba(0,0,0,0.28);
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 8px;
+  color: #eaeaea;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 13px;
+  overflow-x: auto;
+}
+
+/* Complexity badge */
+.complexity-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 46px;
+  height: 46px;
+  border-radius: 10px;
+  font-weight: 700;
+  color: #0f1720;
+  background: linear-gradient(90deg, #ffd166, #ffb703);
+  box-shadow: 0 6px 14px rgba(0,0,0,0.45);
+  margin-right: 12px;
+  font-size: 16px;
+}
+
+/* Suggestions chips (small tags) */
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.suggestion-chip {
+  background: rgba(255,255,255,0.04);
+  border: 1px solid rgba(255,255,255,0.04);
+  padding: 8px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+  color: #e8eef6;
+}
+
+/* subtle divider */
+.ai-divider {
+  height: 1px;
+  background: linear-gradient(90deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01));
+  margin: 12px 0;
+}
+
+/* Responsive tweaks */
+@media (max-width: 820px) {
+  .editor-container textarea { width: 92vw; height: 220px; }
+  .results-container { width: 92vw; }
+  .complexity-badge { min-width: 40px; height: 40px; font-size: 14px; }
+}
+
+/* tiny accessibility focus style for buttons */
+.editor-container button:focus {
+  outline: 3px solid rgba(97,218,251,0.18);
+  outline-offset: 2px;
 }

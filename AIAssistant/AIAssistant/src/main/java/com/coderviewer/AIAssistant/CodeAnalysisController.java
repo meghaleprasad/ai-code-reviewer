@@ -1,27 +1,297 @@
-
 package com.coderviewer.AIAssistant;
 
 import org.springframework.web.bind.annotation.CrossOrigin;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.http.ResponseEntity;
+import org.springframework.beans.factory.annotation.Autowired;
 
+import com.github.javaparser.JavaParser;
+import com.github.javaparser.ParserConfiguration;
+import com.github.javaparser.ParseResult;
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.comments.Comment;
+import com.github.javaparser.ast.stmt.*;
+import java.util.regex.Pattern;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * CodeAnalysisController
+ *
+ * Keeps your static analyzer logic intact and adds an AI review string.
+ */
 @RestController
+@CrossOrigin(origins = "http://localhost:3000")
+@RequestMapping("/api")
 public class CodeAnalysisController {
-    @CrossOrigin(origins = "http://localhost:3000")
+
+    @Autowired
+    private AiCodeReviewService aiService; // injected service (OkHttp + Groq)
+
     @PostMapping("/analyze")
-    public AnalysisResponse analyzeCode(@RequestBody CodeSubmission submission) {
-        System.out.println("--- Backend received a request! Code: " + submission.getCode() + " ---");
+    public ResponseEntity<Map<String, Object>> analyze(@RequestBody CodeSubmission submission) {
+        String code = submission == null ? null : submission.getCode();
+        Map<String, Object> response = new LinkedHashMap<>();
+        List<Map<String, String>> issues = new ArrayList<>();
 
-        AnalysisResponse response = new AnalysisResponse();
-        response.styleIssues = new String[]{"[SUCCESS!] Variable 'i' is declared but never used."};
-        response.potentialBugs = new String[]{"[SUCCESS!] This loop might run indefinitely."};
-        response.complexityScore = "B- (Good)";
-        
+        if (code == null || code.trim().isEmpty()) {
+            response.put("analysis", "No code provided.");
+            response.put("issues", issues);
+            response.put("styleIssues", Collections.emptyList());
+            response.put("potentialBugs", Collections.emptyList());
+            response.put("complexityScore", null);
+            response.put("aiReview", "No code submitted, so no AI review.");
+            return ResponseEntity.ok(response);
+        }
 
-        System.out.println("The code is not aligned with the Best Practices.");
-        System.out.println("Adds some more functions ");
-        System.out.println("--- Backend is sending a successful response! ---");
-        return response;
+        Path tmpDir = null;
+        try {
+            tmpDir = Files.createTempDirectory("code-review-");
+            String filename = detectPrimaryJavaFilename(code);
+            Path sourceFile = tmpDir.resolve(filename);
+            Files.write(sourceFile, code.getBytes(StandardCharsets.UTF_8));
+
+            // 1) Compile with javac and capture output
+            List<String> compileOutput = runJavac(tmpDir, sourceFile);
+            if (!compileOutput.isEmpty()) {
+                for (String line : compileOutput) {
+                    Map<String, String> issue = new LinkedHashMap<>();
+                    issue.put("type", "compilation");
+                    issue.put("detail", line);
+                    issues.add(issue);
+                }
+            }
+
+            // 2) Parse with JavaParser
+            ParserConfiguration config = new ParserConfiguration();
+            JavaParser parser = new JavaParser(config);
+            ParseResult<CompilationUnit> parseResult = parser.parse(sourceFile);
+
+            if (!parseResult.isSuccessful()) {
+                parseResult.getProblems().forEach(p -> {
+                    Map<String, String> issue = new LinkedHashMap<>();
+                    issue.put("type", "parse");
+                    issue.put("detail", p.toString());
+                    issues.add(issue);
+                });
+            }
+
+            Optional<CompilationUnit> cuOpt = parseResult.getResult();
+
+            int maxMethodLength = 0;
+            int maxNestingDepth = 0;
+
+            if (cuOpt.isPresent()) {
+                CompilationUnit cu = cuOpt.get();
+
+                // TODO/FIXME comments
+                for (Comment c : cu.getAllContainedComments()) {
+                    String content = c.getContent().toLowerCase();
+                    if (content.contains("todo") || content.contains("fixme")) {
+                        Map<String, String> issue = new LinkedHashMap<>();
+                        issue.put("type", "comment");
+                        issue.put("detail", "Contains TODO/FIXME comment: \"" + c.getContent().trim() + "\" at " + c.getRange().map(Object::toString).orElse("unknown"));
+                        issues.add(issue);
+                    }
+                }
+
+                // Simple unused-import heuristic
+                String fullText = cu.toString();
+                cu.getImports().forEach(imp -> {
+                    String simple = imp.getName().getIdentifier();
+                    if (!fullText.matches("(?s).*\\b" + Pattern.quote(simple) + "\\b.*")) {
+                        Map<String, String> issue = new LinkedHashMap<>();
+                        issue.put("type", "style");
+                        issue.put("detail", "Possible unused import: " + imp.getNameAsString() + " at " + imp.getRange().map(Object::toString).orElse("unknown"));
+                        issues.add(issue);
+                    }
+                });
+
+                // Method-level checks: length and nesting depth
+                for (MethodDeclaration m : cu.findAll(MethodDeclaration.class)) {
+                    if (m.getRange().isPresent()) {
+                        int length = m.getRange().get().end.line - m.getRange().get().begin.line + 1;
+                        if (length > maxMethodLength) maxMethodLength = length;
+                        if (length > 120) {
+                            Map<String, String> issue = new LinkedHashMap<>();
+                            issue.put("type", "complexity");
+                            issue.put("detail", "Method '" + m.getNameAsString() + "' is very long (" + length + " lines). Consider refactoring.");
+                            issue.put("line", Integer.toString(m.getRange().get().begin.line));
+                            issues.add(issue);
+                        }
+                    }
+
+                    int depth = computeNestingDepth(m);
+                    if (depth > maxNestingDepth) maxNestingDepth = depth;
+                    if (depth > 4) {
+                        Map<String, String> issue = new LinkedHashMap<>();
+                        issue.put("type", "complexity");
+                        issue.put("detail", "Method '" + m.getNameAsString() + "' has deep nesting (" + depth + "). Consider simplifying.");
+                        m.getRange().ifPresent(r -> issue.put("line", Integer.toString(r.begin.line)));
+                        issues.add(issue);
+                    }
+                }
+
+                // Empty catch detection
+                cu.findAll(CatchClause.class).forEach(catchClause -> {
+                    boolean empty = catchClause.getBody().isEmpty();
+                    if (empty) {
+                        Map<String, String> issue = new LinkedHashMap<>();
+                        issue.put("type", "bug-risk");
+                        issue.put("detail", "Empty catch block detected at " + catchClause.getRange().map(Object::toString).orElse("unknown") + ". Avoid swallowing exceptions.");
+                        issues.add(issue);
+                    }
+                });
+
+            } else {
+                Map<String, String> issue = new LinkedHashMap<>();
+                issue.put("type", "parse");
+                issue.put("detail", "Failed to obtain compilation unit from parser.");
+                issues.add(issue);
+            }
+
+            // Build human-friendly summary and convenience buckets
+            StringBuilder summary = new StringBuilder();
+            if (issues.isEmpty()) {
+                summary.append("No obvious issues found. Compilation succeeded and basic AST checks passed.");
+            } else {
+                summary.append("Found ").append(issues.size()).append(" issue(s):\n");
+                for (Map<String, String> is : issues) {
+                    summary.append("- [").append(is.getOrDefault("type","unknown")).append("] ").append(is.get("detail")).append("\n");
+                }
+            }
+
+            List<String> styleIssues = new ArrayList<>();
+            List<String> potentialBugs = new ArrayList<>();
+            for (Map<String, String> i : issues) {
+                String type = (i.getOrDefault("type", "")).toLowerCase();
+                String detail = i.getOrDefault("detail", "");
+                if (type.contains("style") || detail.toLowerCase().contains("import") || type.contains("comment")) styleIssues.add(detail);
+                else if (type.contains("compilation") || type.contains("bug") || type.contains("parse") || type.contains("bug-risk")) potentialBugs.add(detail);
+                else potentialBugs.add(detail);
+            }
+
+            int complexityScore = Math.max(maxMethodLength / 10, maxNestingDepth);
+
+            // NEW AI REVIEW SECTION (calls AiCodeReviewService)
+            String aiReview;
+            try {
+                aiReview = aiService.generateAiReview(code);
+            } catch (Exception e) {
+                aiReview = "AI review failed: " + e.getMessage();
+            }
+
+            response.put("analysis", summary.toString());
+            response.put("issues", issues);
+            response.put("styleIssues", styleIssues);
+            response.put("potentialBugs", potentialBugs);
+            response.put("complexityScore", complexityScore);
+            response.put("aiReview", aiReview);
+
+            return ResponseEntity.ok(response);
+
+        } catch (Exception ex) {
+            ex.printStackTrace();
+            response.put("analysis", "Internal error during analysis: " + ex.getMessage());
+            response.put("issues", issues);
+            response.put("styleIssues", Collections.emptyList());
+            response.put("potentialBugs", Collections.emptyList());
+            response.put("complexityScore", null);
+            response.put("aiReview", "AI review unavailable due to backend error.");
+            return ResponseEntity.status(500).body(response);
+        } finally {
+            // cleanup
+            if (tmpDir != null) {
+                try {
+                    Files.walk(tmpDir).sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(File::delete);
+                } catch (Exception ignored) {}
+            }
+        }
     }
-}
+
+    // ---------------- Helper methods - MUST remain inside this class ----------------
+
+    // detect primary java filename using first class name; fallback Main.java
+    private static String detectPrimaryJavaFilename(String code) {
+        String fname = "Main.java";
+        try (Scanner sc = new Scanner(code)) {
+            while (sc.hasNextLine()) {
+                String line = sc.nextLine().trim();
+                if (line.startsWith("public class ") || line.startsWith("class ")) {
+                    String[] parts = line.split("\\s+");
+                    for (int i = 0; i < parts.length - 1; i++) {
+                        if (parts[i].equals("class")) {
+                            String name = parts[i + 1].replaceAll("\\{.*", "").trim();
+                            if (!name.isEmpty()) {
+                                fname = name + ".java";
+                                return fname;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return fname;
+    }
+
+    private static List<String> runJavac(Path workingDir, Path sourceFile) throws IOException, InterruptedException {
+        List<String> output = new ArrayList<>();
+        ProcessBuilder pb = new ProcessBuilder("javac", sourceFile.toAbsolutePath().toString());
+        pb.directory(workingDir.toFile());
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+
+        boolean finished = p.waitFor(8, TimeUnit.SECONDS);
+        if (!finished) {
+            p.destroyForcibly();
+            output.add("Compilation timed out.");
+            return output;
+        }
+
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+            String line;
+            while ((line = reader.readLine()) != null) output.add(line);
+        }
+        return output;
+    }
+
+    // compute nesting depth by walking the node tree and incrementing at control structures
+    private static int computeNestingDepth(Node node) {
+        return computeDepthNode(node, 0);
+    }
+
+    private static int computeDepthNode(Node node, int depth) {
+        int max = depth;
+        for (Node child : node.getChildNodes()) {
+            int add = isControlStructure(child) ? 1 : 0;
+            int d = computeDepthNode(child, depth + add);
+            if (d > max) max = d;
+        }
+        return max;
+    }
+
+    private static boolean isControlStructure(Node node) {
+        return node instanceof IfStmt
+                || node instanceof ForStmt
+                || node instanceof ForEachStmt
+                || node instanceof WhileStmt
+                || node instanceof DoStmt
+                || node instanceof SwitchStmt
+                || node instanceof TryStmt
+                || node instanceof SynchronizedStmt
+                || node instanceof CatchClause;
+    }
+
+} // end class
