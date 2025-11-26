@@ -7,6 +7,12 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.http.ResponseEntity;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import com.github.javaparser.JavaParser;
 import com.github.javaparser.ParserConfiguration;
@@ -27,18 +33,37 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+
 /**
- * CodeAnalysisController
+ * CodeAnalysisController (Groq)
  *
- * Keeps your static analyzer logic intact and adds an AI review string.
+ * Uses groq.api.key / GROQ_API_KEY, groq.api.url, and groq.api.model.
  */
 @RestController
 @CrossOrigin(origins = "http://localhost:3000")
 @RequestMapping("/api")
 public class CodeAnalysisController {
 
+    // Groq configuration (property -> env fallback)
+    @Value("${groq.api.key:${GROQ_API_KEY:}}")
+    private String groqApiKey;
+
+    @Value("${groq.api.url:https://api.groq.com/openai/v1/chat/completions}")
+    private String groqApiUrl;
+
+    // New: configurable model name for Groq (fallback to gpt-4o)
+    @Value("${groq.api.model:gpt-4o}")
+    private String groqApiModel;
+
+    private final ObjectMapper mapper = new ObjectMapper();
+
     @Autowired
-    private AiCodeReviewService aiService; // injected service (OkHttp + Groq)
+    private AiCodeReviewService aiService; // preserved in case other code expects it
 
     @PostMapping("/analyze")
     public ResponseEntity<Map<String, Object>> analyze(@RequestBody CodeSubmission submission) {
@@ -185,10 +210,14 @@ public class CodeAnalysisController {
 
             int complexityScore = Math.max(maxMethodLength / 10, maxNestingDepth);
 
-            // NEW AI REVIEW SECTION (calls AiCodeReviewService)
+            // NEW AI REVIEW SECTION (Groq)
             String aiReview;
             try {
-                aiReview = aiService.generateAiReview(code);
+                if (groqApiKey == null || groqApiKey.isBlank()) {
+                    aiReview = "AI Review failed: no API key configured (groq.api.key or GROQ_API_KEY missing).";
+                } else {
+                    aiReview = callGroqForReview(code);
+                }
             } catch (Exception e) {
                 aiReview = "AI review failed: " + e.getMessage();
             }
@@ -221,7 +250,60 @@ public class CodeAnalysisController {
         }
     }
 
-    // ---------------- Helper methods - MUST remain inside this class ----------------
+    // -------------------- Groq call method --------------------
+    private String callGroqForReview(String code) throws Exception {
+        HttpClient client = HttpClient.newHttpClient();
+
+        String userMessage = "You are a helpful code reviewer. Analyze the following Java code and provide:\n" +
+                "1) Summary of issues (compilation, style, potential bugs),\n" +
+                "2) Suggested fixes or improvements,\n" +
+                "3) Short patch or code snippet if appropriate.\n\n" +
+                "Code:\n" + code;
+
+        ObjectNode payload = mapper.createObjectNode();
+        payload.put("model", groqApiModel); // configurable model name
+        ArrayNode messages = mapper.createArrayNode();
+        ObjectNode system = mapper.createObjectNode();
+        system.put("role", "system");
+        system.put("content", "You are a helpful and precise code reviewer.");
+        ObjectNode user = mapper.createObjectNode();
+        user.put("role", "user");
+        user.put("content", userMessage);
+        messages.add(system);
+        messages.add(user);
+        payload.set("messages", messages);
+        payload.put("max_tokens", 800);
+        payload.put("temperature", 0.2);
+
+        String requestBody = mapper.writeValueAsString(payload);
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(new URI(groqApiUrl))
+                .timeout(Duration.ofSeconds(30))
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + groqApiKey)
+                .POST(HttpRequest.BodyPublishers.ofString(requestBody))
+                .build();
+
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+        if (response.statusCode() != 200 && response.statusCode() != 201) {
+            throw new RuntimeException("Groq API responded " + response.statusCode() + " - " + response.body());
+        }
+
+        JsonNode root = mapper.readTree(response.body());
+        if (root.has("choices") && root.get("choices").isArray() && root.get("choices").size() > 0) {
+            JsonNode first = root.get("choices").get(0);
+            if (first.has("message") && first.get("message").has("content")) {
+                return first.get("message").get("content").asText();
+            } else if (first.has("text")) {
+                return first.get("text").asText();
+            }
+        }
+        return "No review text returned by model.";
+    }
+
+    // ---------------- Helper methods (unchanged) ----------------
 
     // detect primary java filename using first class name; fallback Main.java
     private static String detectPrimaryJavaFilename(String code) {
@@ -295,3 +377,6 @@ public class CodeAnalysisController {
     }
 
 } // end class
+
+
+

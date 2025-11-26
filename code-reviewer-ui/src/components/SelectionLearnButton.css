@@ -1,0 +1,13 @@
+.selection-learn-button .learn-btn {
+  background-color: #52d0ee;
+  color: #071011;
+  border: none;
+  padding: 8px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.4);
+  font-weight: 700;
+}
+.selection-learn-button .learn-btn:hover {
+  transform: translateY(-1px);
+}
